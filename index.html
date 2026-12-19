@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>留言板</title>
+<meta name="description" content="基于 Cloudflare Pages Functions + D1 的留言板" />
+<style>
+:root{--bg:#f6f7fb;--card:#fff;--text:#1f2329;--muted:#8a919e;--line:#e5e8ee;--primary:#3b82f6;--primary-hover:#2563eb;--danger:#ef4444;--radius:16px;--shadow:0 10px 30px rgba(31,41,57,.08)}
+@media (prefers-color-scheme: dark){:root{--bg:#0f1115;--card:#171a21;--text:#e7eaf0;--muted:#8b93a3;--line:#262b36;--primary:#60a5fa;--primary-hover:#93c5fd;--danger:#f87171;--shadow:0 10px 30px rgba(0,0,0,.35)}}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;background:radial-gradient(1200px 600px at 10% -10%,rgba(59,130,246,.16),transparent 60%),radial-gradient(900px 500px at 100% 0%,rgba(168,85,247,.12),transparent 55%),var(--bg);color:var(--text);line-height:1.6;-webkit-font-smoothing:antialiased}
+.wrap{width:min(720px,calc(100% - 32px));margin:0 auto;padding:56px 0 40px}
+.hero h1{margin:0 0 8px;font-size:clamp(28px,5vw,40px);letter-spacing:-.02em}
+.hero p{margin:0;color:var(--muted)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow)}
+.form-card{margin-top:28px;padding:20px}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+@media (max-width:560px){.row{grid-template-columns:1fr}}
+label{display:block;font-size:14px;color:var(--muted)}
+input,textarea{width:100%;margin-top:6px;padding:10px 12px;font:inherit;color:var(--text);background:transparent;border:1px solid var(--line);border-radius:10px;outline:none;transition:border-color .15s,box-shadow .15s}
+textarea{resize:vertical;min-height:96px}
+input:focus,textarea:focus{border-color:var(--primary);box-shadow:0 0 0 3px rgba(59,130,246,.15)}
+#hp_website{position:absolute;left:-9999px;width:1px;height:1px;opacity:0;pointer-events:none}
+.form-footer{display:flex;align-items:center;justify-content:space-between;margin-top:12px}
+.counter{font-size:13px;color:var(--muted)}
+button{font:inherit;cursor:pointer;border:none;border-radius:10px}
+#submit{padding:10px 22px;color:#fff;background:var(--primary);transition:background .15s,transform .1s}
+#submit:hover{background:var(--primary-hover)}
+#submit:active{transform:translateY(1px)}
+#submit:disabled{opacity:.6;cursor:not-allowed}
+@media (prefers-color-scheme: dark){#submit{color:#0b1220}}
+.tip{min-height:22px;margin:10px 0 0;font-size:14px;color:#16a34a}
+.tip.error{color:var(--danger)}
+.list-section{margin-top:36px}
+.list-head{display:flex;align-items:center;justify-content:space-between}
+.list-head h2{margin:0;font-size:20px}
+.badge{display:inline-block;min-width:26px;padding:0 8px;font-size:13px;text-align:center;color:var(--muted);background:var(--card);border:1px solid var(--line);border-radius:999px}
+.list{display:grid;gap:12px;margin-top:16px}
+.item{padding:16px 18px;background:var(--card);border:1px solid var(--line);border-radius:14px}
+.item-head{display:flex;align-items:center;gap:8px}
+.item-name{font-weight:600}
+.item-head a{color:var(--muted);text-decoration:none}
+.item-time{margin-left:auto;font-size:13px;color:var(--muted)}
+.item-content{margin:8px 0 0;white-space:pre-wrap;word-break:break-word}
+.more{display:block;margin:20px auto 0;padding:8px 20px;color:var(--text);background:var(--card);border:1px solid var(--line)}
+.more:disabled{opacity:.6}
+.empty{margin:20px 0;text-align:center;color:var(--muted)}
+.footer{margin-top:40px;text-align:center;font-size:13px;color:var(--muted)}
+</style>
+</head>
+<body>
+<main class="wrap">
+  <header class="hero">
+    <h1>留言板</h1>
+    <p>有什么想说的，写下就好。留言保存在 Cloudflare D1。</p>
+  </header>
+
+  <section class="card form-card">
+    <form id="form" autocomplete="off">
+      <div class="row">
+        <label>昵称
+          <input id="nickname" maxlength="32" required placeholder="你的名字" />
+        </label>
+        <label>网站（可选）
+          <input id="website" maxlength="200" placeholder="https://" />
+        </label>
+      </div>
+      <label style="margin-top:12px">留言内容
+        <textarea id="content" maxlength="1000" rows="4" required placeholder="写点什么…"></textarea>
+      </label>
+
+      <!-- 蜜罐：真实用户看不到，机器人会填 -->
+      <input id="hp_website" tabindex="-1" autocomplete="off" aria-hidden="true" />
+
+      <div class="form-footer">
+        <span id="counter" class="counter">0 / 1000</span>
+        <button id="submit" type="submit">发布留言</button>
+      </div>
+      <p id="tip" class="tip" role="status"></p>
+    </form>
+  </section>
+
+  <section class="list-section">
+    <div class="list-head">
+      <h2>全部留言 <span id="total" class="badge">0</span></h2>
+    </div>
+    <div id="list" class="list"></div>
+    <button id="more" class="more" hidden>加载更多</button>
+    <p id="empty" class="empty" hidden>还没有留言，来抢沙发吧～</p>
+  </section>
+
+  <footer class="footer">
+    <p>Powered by Cloudflare Pages Functions + D1</p>
+  </footer>
+</main>
+
+<script>
+(() => {
+  const API = "/api/guestbook";
+  const PAGE_SIZE = 20;
+
+  const $ = (id) => document.getElementById(id);
+  const form = $("form"), nicknameEl = $("nickname"), websiteEl = $("website"),
+        contentEl = $("content"), hpEl = $("hp_website"), submitBtn = $("submit"),
+        tipEl = $("tip"), counterEl = $("counter"), listEl = $("list"),
+        totalEl = $("total"), moreBtn = $("more"), emptyEl = $("empty");
+
+  let page = 1, total = 0, loading = false;
+
+  contentEl.addEventListener("input", () => {
+    counterEl.textContent = `${contentEl.value.length} / ${contentEl.maxLength}`;
+  });
+
+  function showTip(text, isError = false) {
+    tipEl.textContent = text;
+    tipEl.classList.toggle("error", isError);
+  }
+
+  function timeAgo(iso) {
+    const sec = Math.floor((Date.now() - new Date(iso).getTime()) / 1000);
+    if (sec < 60) return "刚刚";
+    const min = Math.floor(sec / 60);
+    if (min < 60) return `${min} 分钟前`;
+    const hour = Math.floor(min / 60);
+    if (hour < 24) return `${hour} 小时前`;
+    const day = Math.floor(hour / 24);
+    if (day < 30) return `${day} 天前`;
+    return new Date(iso).toLocaleDateString("zh-CN");
+  }
+
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text; // textContent 防止 XSS
+    return node;
+  }
+
+  function renderItem(msg) {
+    const item = el("article", "item");
+    const head = el("div", "item-head");
+    head.appendChild(el("span", "item-name", msg.nickname));
+    if (msg.website) {
+      const link = document.createElement("a");
+      link.href = msg.website;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer nofollow";
+      link.textContent = "↗";
+      head.appendChild(link);
+    }
+    head.appendChild(el("time", "item-time", timeAgo(msg.created_at)));
+    item.appendChild(head);
+    item.appendChild(el("p", "item-content", msg.content));
+    return item;
+  }
+
+  async function fetchPage(pageNumber) {
+    const res = await fetch(`${API}?page=${pageNumber}&pageSize=${PAGE_SIZE}`, {
+      headers: { Accept: "application/json" },
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || "加载失败");
+    return data;
+  }
+
+  async function load(reset = false) {
+    if (loading) return;
+    loading = true;
+    moreBtn.disabled = true;
+    try {
+      const data = await fetchPage(reset ? 1 : page);
+      page = data.page;
+      total = data.total;
+      totalEl.textContent = total;
+      if (reset) listEl.textContent = "";
+      data.list.forEach((msg) => listEl.appendChild(renderItem(msg)));
+      emptyEl.hidden = listEl.children.length > 0;
+      const hasMore = page * data.pageSize < total;
+      moreBtn.hidden = !hasMore;
+      moreBtn.textContent = hasMore ? "加载更多" : "没有更多了";
+    } catch (err) {
+      showTip(err.message, true);
+    } finally {
+      loading = false;
+      moreBtn.disabled = false;
+    }
+  }
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (hpEl.value) return; // 蜜罐被填，直接放弃
+
+    submitBtn.disabled = true;
+    submitBtn.textContent = "发布中…";
+    showTip("");
+    try {
+      const res = await fetch(API, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          nickname: nicknameEl.value.trim(),
+          website: websiteEl.value.trim(),
+          content: contentEl.value.trim(),
+          hp_website: hpEl.value,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "发布失败");
+
+      contentEl.value = "";
+      counterEl.textContent = `0 / ${contentEl.maxLength}`;
+      showTip("发布成功，感谢留言！");
+      page = 1;
+      await load(true);
+    } catch (err) {
+      showTip(err.message, true);
+    } finally {
+      submitBtn.disabled = false;
+      submitBtn.textContent = "发布留言";
+    }
+  });
+
+  moreBtn.addEventListener("click", () => {
+    page += 1;
+    load(false);
+  });
+
+  load(true);
+})();
+</script>
+</body>
+</html>
