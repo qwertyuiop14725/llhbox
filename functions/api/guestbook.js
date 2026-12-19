@@ -1,6 +1,8 @@
 /* 留言板 API：GET 分页读取 / POST 发布 / DELETE 管理员删除
    D1 绑定名：DB（在 Cloudflare 网页控制台配置） */
 
+const ADMIN_KEY = "410329";   // 管理密钥（明文）
+
 const RATE_LIMIT_MS = 60 * 1000;
 const DEFAULT_PAGE_SIZE = 20;
 const MAX_PAGE_SIZE = 50;
@@ -12,6 +14,11 @@ function json(data, status = 200) {
     status,
     headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
   });
+}
+
+function isAdmin(request) {
+  const auth = request.headers.get("Authorization") || "";
+  return auth === `Bearer ${ADMIN_KEY}`;
 }
 
 async function hashIP(ip, salt) {
@@ -32,7 +39,6 @@ function normalize(row) {
   };
 }
 
-// 首次访问自动建表，所以控制台手动执行 SQL 不是必须的
 async function ensureSchema(db) {
   if (!db) throw new Error("未找到 D1 绑定 DB，请检查 Pages 项目的 D1 绑定设置");
   if (schemaReady) return;
@@ -54,8 +60,15 @@ async function ensureSchema(db) {
 
 export async function onRequestGet({ request, env }) {
   try {
-    await ensureSchema(env.DB);
     const url = new URL(request.url);
+
+    /* 管理密钥验证：GET /api/guestbook?verify=1 */
+    if (url.searchParams.get("verify") === "1") {
+      if (!isAdmin(request)) return json({ error: "密钥错误" }, 403);
+      return json({ ok: true });
+    }
+
+    await ensureSchema(env.DB);
     const page = Math.max(1, parseInt(url.searchParams.get("page"), 10) || 1);
     const pageSize = Math.min(MAX_PAGE_SIZE, Math.max(1, parseInt(url.searchParams.get("pageSize"), 10) || DEFAULT_PAGE_SIZE));
     const offset = (page - 1) * pageSize;
@@ -98,7 +111,6 @@ export async function onRequestPost({ request, env }) {
     const ip = request.headers.get("CF-Connecting-IP") || "";
     const ipHash = await hashIP(ip, env.GUESTBOOK_SALT);
 
-    // 同一 IP 每分钟最多一条
     const recent = await env.DB.prepare(
       "SELECT created_at FROM messages WHERE ip_hash = ? ORDER BY id DESC LIMIT 1"
     ).bind(ipHash).first();
@@ -127,15 +139,14 @@ export async function onRequestPost({ request, env }) {
 
 export async function onRequestDelete({ request, env }) {
   try {
-    if (!env.ADMIN_TOKEN) return json({ error: "服务器未配置 ADMIN_TOKEN" }, 500);
-    const auth = request.headers.get("Authorization") || "";
-    if (auth !== `Bearer ${env.ADMIN_TOKEN}`) return json({ error: "无权限" }, 403);
+    if (!isAdmin(request)) return json({ error: "无权限" }, 403);
 
     const id = parseInt(new URL(request.url).searchParams.get("id"), 10);
     if (!id) return json({ error: "缺少留言 id" }, 400);
 
+    await ensureSchema(env.DB);
     await env.DB.prepare("DELETE FROM messages WHERE id = ?").bind(id).run();
-    return json({ ok: true });
+    return json({ ok: true, id });
   } catch (err) {
     console.error("[guestbook] 删除失败：", err);
     return json({ error: "删除失败" }, 500);
